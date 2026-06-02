@@ -1,0 +1,102 @@
+import requests
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse
+import time
+import re
+from typing import List, Dict, Optional, Union
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+class WebScraper:
+    def __init__(self, user_agent: str = "WebScraperBot/0.4", max_workers: int = 10):
+        self.session = requests.Session()
+        self.session.headers.update({"User-Agent": user_agent})
+        self.delay = 0.5
+        self.max_workers = max_workers
+
+    def fetch_page(self, url: str) -> Optional[str]:
+        try:
+            response = self.session.get(url, timeout=15)
+            response.raise_for_status()
+            time.sleep(self.delay)
+            return response.text
+        except Exception as e:
+            print(f"❌ Gabim gjatë marrjes së {url}: {e}")
+            return None
+
+    # ==================== DEEP URL FINDER ====================
+    def extract_all_urls(self, url: str, deep: bool = True) -> List[str]:
+        """Gjen të gjitha URL-të, duke përfshirë ato të vështira për t'u gjetur."""
+        html = self.fetch_page(url)
+        if not html:
+            return []
+
+        soup = BeautifulSoup(html, 'html.parser')
+        urls = set()
+
+        # 1. Linket standarde
+        for a in soup.find_all('a', href=True):
+            urls.add(urljoin(url, a['href']))
+
+        # 2. Të gjitha src dhe href
+        for tag in soup.find_all(['link', 'script', 'img', 'iframe', 'form']):
+            for attr in ['href', 'src', 'action', 'data-src']:
+                if tag.get(attr):
+                    urls.add(urljoin(url, tag[attr]))
+
+        # 3. Data attributes që përmbajnë URL
+        if deep:
+            for tag in soup.find_all(attrs={"data-*": True}):
+                for attr, value in tag.attrs.items():
+                    if isinstance(value, str) and ('http://' in value or 'https://' in value or value.startswith('/')):
+                        urls.add(urljoin(url, value))
+
+        # 4. Meta tags (og:url, canonical, etc.)
+        for meta in soup.find_all('meta'):
+            for attr in ['content', 'href']:
+                if meta.get(attr) and ('http' in str(meta.get(attr)) or str(meta.get(attr)).startswith('/')):
+                    urls.add(urljoin(url, meta[attr]))
+
+        # 5. Regex për URL në tekst dhe JS (deep mode)
+        if deep:
+            url_pattern = re.compile(r'https?://[^\s\'"<>)]+')
+            for match in url_pattern.findall(html):
+                urls.add(match)
+
+        # Filtrimi bazë (vetëm URL valide)
+        valid_urls = []
+        base_domain = urlparse(url).netloc
+        for u in urls:
+            if u.startswith('http'):
+                valid_urls.append(u)
+
+        return sorted(list(set(valid_urls)))
+
+    # Metodat e vjetra mbeten...
+    def extract_text(self, url: str) -> str:
+        html = self.fetch_page(url)
+        if not html: return ""
+        soup = BeautifulSoup(html, 'html.parser')
+        for script in soup(["script", "style"]): script.decompose()
+        return soup.get_text(separator="\n", strip=True)
+
+    def extract_links(self, url: str) -> List[str]:
+        return self.extract_all_urls(url, deep=False)  # Backward compatibility
+
+    def extract_images(self, url: str) -> List[Dict[str, str]]:
+        html = self.fetch_page(url)
+        if not html: return []
+        soup = BeautifulSoup(html, 'html.parser')
+        images = []
+        for img in soup.find_all('img', src=True):
+            images.append({
+                "src": urljoin(url, img['src']),
+                "alt": img.get('alt', '')
+            })
+        return images
+
+    def extract_title(self, url: str) -> str:
+        html = self.fetch_page(url)
+        if not html: return ""
+        soup = BeautifulSoup(html, 'html.parser')
+        title = soup.find('title')
+        return title.get_text(strip=True) if
